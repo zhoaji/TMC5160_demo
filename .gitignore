@@ -1,0 +1,18 @@
+# ESP-IDF build directory
+build/
+
+# Managed components (auto-downloaded by IDF component manager)
+managed_components/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# SDK config backups
+sdkconfig.old
+
+# Local editor configurations
+.vscode/
+.idea/
+.clangd/
+.devcontainer/

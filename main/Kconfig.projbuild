@@ -1,0 +1,10 @@
+menu "Motodrive"
+
+config MOTODRIVE_GPIO_BOOT_PROBE
+    bool "Run GPIO SPI weak-pull probe at startup"
+    default n
+    help
+        Probe MISO with weak pull-up and pull-down before starting hardware SPI.
+        Leave disabled for uniform SPI captures from startup.
+
+endmenu

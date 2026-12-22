@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MOTODRIVE 57 · TMC5160T Plus 3D 调试控制台</title>
+  <link rel="stylesheet" href="./style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.168.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.168.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot" id="connDot"></div>
+        <div>
+          <div class="brand-title"><span id="brandTitleText">MOTODRIVE 57</span> <span class="badge">TMC5160T Plus</span></div>
+          <div class="brand-sub">ESP32-S3 · <span id="brandMotorTag">NEMA 23 (57×57mm)</span> · 22mΩ · WebSerial 3D Studio</div>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <div class="channel-group" title="选择电机通道（支持扩展至 5 路）">
+          <span class="mini-label">通道</span>
+          <button class="ch-btn active" data-ch="0">CH0</button>
+          <button class="ch-btn" data-ch="1">CH1</button>
+          <button class="ch-btn" data-ch="2">CH2</button>
+          <button class="ch-btn" data-ch="3">CH3</button>
+          <button class="ch-btn" data-ch="4">CH4</button>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <label class="btn btn-ghost file-btn" title="导入自定义 NEMA 23 模型 (.glb / .gltf / .stl)">
+          导入 3D 模型
+          <input type="file" id="modelFileInput" accept=".glb,.gltf,.stl" hidden />
+        </label>
+        <button class="btn btn-ghost" id="btnSimToggle">模拟演示</button>
+        <button class="btn btn-primary" id="btnConnect">连接串口 (WebSerial)</button>
+        <button class="btn btn-danger" id="btnEstop">急停 ESTOP</button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Left/Center: 3D Viewport + Live Telemetry HUD + Industrial Oscilloscope -->
+      <section class="viewport-pane">
+        <div class="viewport-stage">
+          <div id="threeCanvasWrap" class="three-wrap"></div>
+
+          <!-- Top-Center Safety/Conflict Alert Banner -->
+          <div id="alertBanner" class="alert-banner" style="display:none"></div>
+
+          <!-- Top-Left Live Metrics HUD -->
+          <div class="hud-metrics">
+            <div class="metric-card">
+              <div class="metric-label">当前位置</div>
+              <div class="metric-value"><span id="hudPosRev">0.00</span><span class="unit">圈</span></div>
+              <div class="metric-sub"><span id="hudPosDeg">0.00</span>° · 目标 <span id="hudTargetRev">0.00</span>圈 (<span id="hudTargetDeg">0.00</span>°)</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">实时转速</div>
+              <div class="metric-value"><span id="hudRpm">0.0</span><span class="unit">RPM</span></div>
+              <div class="metric-sub">模式 <span id="hudMode">pos</span> · <span id="hudChopper">StealthChop2</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">实际电流</div>
+              <div class="metric-value"><span id="hudCurrent">0</span><span class="unit">mA</span></div>
+              <div class="metric-sub">CS=<span id="hudCs">0</span> · 设定 <span id="hudRunMa">1200</span>mA</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">StallGuard2 负载</div>
+              <div class="metric-value"><span id="hudSg">0</span><span class="unit">/1023</span></div>
+              <div class="sg-bar"><div class="sg-fill" id="hudSgFill" style="width:0%"></div></div>
+            </div>
+          </div>
+
+          <!-- Top-Right Camera Controls -->
+          <div class="hud-camera">
+            <button class="cam-btn" data-cam="iso">等轴测</button>
+            <button class="cam-btn" data-cam="front">轴端</button>
+            <button class="cam-btn" data-cam="side">侧面</button>
+            <button class="cam-btn" data-cam="rear">尾部</button>
+          </div>
+        </div>
+
+        <!-- Bottom Industrial Oscilloscope Dock -->
+        <div class="scope-dock">
+          <div class="scope-toolbar">
+            <div class="scope-title">
+              <span>工业级实时示波器</span>
+              <span class="scope-hint">悬停查看精确数值</span>
+            </div>
+            <div class="scope-channels">
+              <label class="ch-toggle cyan"><input type="checkbox" id="chkChRpm" checked /><i></i>转速 RPM</label>
+              <label class="ch-toggle amber"><input type="checkbox" id="chkChSg" checked /><i></i>负载 SG</label>
+              <label class="ch-toggle emerald"><input type="checkbox" id="chkChMa" checked /><i></i>电流 mA</label>
+              <label class="ch-toggle violet"><input type="checkbox" id="chkChPos" /><i></i>位置 圈</label>
+            </div>
+            <div class="scope-actions">
+              <select id="selScopeWin" class="scope-select">
+                <option value="10">10 秒</option>
+                <option value="20" selected>20 秒</option>
+                <option value="60">60 秒</option>
+              </select>
+              <button class="btn btn-mini" id="btnScopePause">暂停</button>
+              <button class="btn btn-mini" id="btnScopeClear">清空</button>
+              <button class="btn btn-mini btn-ghost" id="btnScopeCsv">导出 CSV</button>
+            </div>
+          </div>
+          <div class="scope-canvas-wrap">
+            <canvas id="scopeCanvas"></canvas>
+            <div id="scopeTooltip" class="scope-tooltip" style="display:none"></div>
+          </div>
+        </div>
+
+        <!-- Bottom Fault & Hardware Status Bar -->
+        <div class="hud-status-bar">
+          <div class="pills" id="statusPills">
+            <span class="pill" id="pillSpi">SPI: 未连接</span>
+            <span class="pill" id="pillEn">功率级: 关闭</span>
+            <span class="pill" id="pillDrvEnn">P4-6 EN: --</span>
+            <span class="pill" id="pillStealth">StealthChop2</span>
+            <span class="pill" id="pillOt">温度正常</span>
+            <span class="pill" id="pillShort">桥臂正常</span>
+            <span class="pill" id="pillStall">无堵转</span>
+            <span class="pill" id="pillLink">误码:0 复位:0</span>
+          </div>
+          <div class="inline-actions">
+            <button class="btn btn-mini" id="btnSyncCfg" title="从 ESP32 同步当前真实寄存器参数到界面">同步参数</button>
+            <button class="btn btn-mini" id="btnClearFaults">清除故障</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Parameter Control Dock -->
+      <aside class="control-dock">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="motion">运动控制</button>
+          <button class="tab-btn" data-tab="tuning">静音整定</button>
+          <button class="tab-btn" data-tab="calc">参数计算器</button>
+          <button class="tab-btn" data-tab="guard">保护终端</button>
+        </div>
+
+        <!-- TAB 1: Motion & SixPoint Ramp -->
+        <div class="tab-panel active" id="tab-motion">
+          <!-- Power & Presets -->
+          <div class="card">
+            <div class="card-head">
+              <span>驱动开关与特色预设</span>
+              <div class="inline-actions">
+                <button class="btn btn-mini" id="btnZero">位置清零</button>
+                <button class="btn btn-mini" id="btnSoftStop">平滑停止</button>
+              </div>
+            </div>
+            <div class="toggle-row">
+              <label class="switch-item">
+                <span>硬件 EN 使能 (GPIO14 → P4-6)</span>
+                <input type="checkbox" id="chkHwEnable" />
+                <span class="slider-sw"></span>
+              </label>
+              <label class="switch-item">
+                <span>软件功率级使能 (TOFF)</span>
+                <input type="checkbox" id="chkEnable" />
+                <span class="slider-sw"></span>
+              </label>
+              <label class="switch-item">
+                <span>反向旋转 (SHAFT)</span>
+                <input type="checkbox" id="chkDirInvert" />
+                <span class="slider-sw"></span>
+              </label>
+            </div>
+            <div class="preset-row">
+              <button class="preset-btn active" data-preset="smooth">
+                <strong>Smooth</strong>
+                <small>类S柔性 + 静音 + 抗共振</small>
+              </button>
+              <button class="preset-btn" data-preset="silent">
+                <strong>Silent</strong>
+                <small>全速 StealthChop2</small>
+              </button>
+              <button class="preset-btn" data-preset="dynamic">
+                <strong>Dynamic</strong>
+                <small>高转矩 SpreadCycle</small>
+              </button>
+            </div>
+          </div>
+
+          <!-- Position & Stroke Control -->
+          <div class="card">
+            <div class="card-head">
+              <span>位置与行程控制 (任意圈数)</span>
+              <span class="val-badge" id="valMoveSummary">10.00 圈 · 3600°</span>
+            </div>
+            <div class="stroke-input-row">
+              <input type="number" id="inpPosVal" value="10" step="0.5" placeholder="输入任意数值" />
+              <select id="selPosUnit">
+                <option value="rev" selected>圈 (rev)</option>
+                <option value="deg">角度 (°)</option>
+                <option value="mm">行程 (mm)</option>
+              </select>
+              <label class="lead-box" id="leadBox" style="display:none" title="丝杠导程或同步带每圈毫米数">
+                <span>mm/圈</span>
+                <input type="number" id="inpMmPerRev" value="10" min="0.1" step="0.5" />
+              </label>
+            </div>
+            <div class="btn-grid-6">
+              <button class="btn btn-mini jog-btn" data-deg="-3600">-10圈</button>
+              <button class="btn btn-mini jog-btn" data-deg="-1800">-5圈</button>
+              <button class="btn btn-mini jog-btn" data-deg="-360">-1圈</button>
+              <button class="btn btn-mini jog-btn" data-deg="360">+1圈</button>
+              <button class="btn btn-mini jog-btn" data-deg="1800">+5圈</button>
+              <button class="btn btn-mini jog-btn" data-deg="3600">+10圈</button>
+            </div>
+            <div class="btn-grid-4">
+              <button class="btn btn-mini jog-btn" data-deg="-90">-90°</button>
+              <button class="btn btn-mini jog-btn" data-deg="-15">-15°</button>
+              <button class="btn btn-mini jog-btn" data-deg="15">+15°</button>
+              <button class="btn btn-mini jog-btn" data-deg="90">+90°</button>
+            </div>
+            <div class="row-2">
+              <button class="btn btn-primary btn-sm" id="btnMoveAbs">绝对定位到目标</button>
+              <button class="btn btn-ghost btn-sm" id="btnMoveRel">相对移动该行程</button>
+            </div>
+            <div class="ab-cycle-box">
+              <div class="ab-head">
+                <span>A ↔ B 往复行程测试（按当前单位）</span>
+                <button class="btn btn-mini btn-primary" id="btnAbToggle">开始往复</button>
+              </div>
+              <div class="ab-grid">
+                <label><span>起点 A</span><input type="number" id="inpAbA" value="0" step="0.5" /></label>
+                <label><span>终点 B</span><input type="number" id="inpAbB" value="10" step="0.5" /></label>
+                <label><span>停顿(ms)</span><input type="number" id="inpAbDwell" value="1000" min="100" step="100" /></label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Velocity Control -->
+          <div class="card">
+            <div class="card-head">
+              <span>连续速度模式 (最大 ±1000 RPM)</span>
+              <span class="val-badge"><span id="valVelRpm">60</span> RPM</span>
+            </div>
+            <div class="stroke-input-row">
+              <input type="range" id="rngVelRpm" min="-1000" max="1000" step="1" value="60" style="flex:1.6;margin:0" />
+              <input type="number" id="inpVelRpm" min="-1000" max="1000" step="1" value="60" style="width:76px;flex:none" />
+              <button class="btn btn-primary btn-mini" id="btnApplyVel">运行</button>
+            </div>
+            <div class="btn-grid-5">
+              <button class="btn btn-mini vel-quick" data-rpm="-500">-500</button>
+              <button class="btn btn-mini vel-quick" data-rpm="-150">-150</button>
+              <button class="btn btn-mini vel-quick" data-rpm="0">0 停止</button>
+              <button class="btn btn-mini vel-quick" data-rpm="150">+150</button>
+              <button class="btn btn-mini vel-quick" data-rpm="500">+500</button>
+            </div>
+          </div>
+
+          <!-- SixPoint Ramp Curve -->
+          <div class="card">
+            <div class="card-head">
+              <span>SixPoint™ 6 点类 S 曲线加减速</span>
+              <button class="btn btn-primary btn-mini" id="btnApplyRamp">应用斜坡</button>
+            </div>
+            <canvas id="rampPreview" width="320" height="72" class="ramp-canvas"></canvas>
+            <div class="param-grid">
+              <label class="param-item">
+                <span>VMAX 最高速 (RPM) <b id="vRampVmax">120</b></span>
+                <input type="range" id="rampVmax" min="5" max="1000" step="5" value="120" />
+              </label>
+              <label class="param-item">
+                <span>V1 过渡速 (RPM) <b id="vRampV1">40</b></span>
+                <input type="range" id="rampV1" min="0" max="600" step="5" value="40" />
+              </label>
+              <label class="param-item">
+                <span>A1 起始加速 (rps²) <b id="vRampA1">1.5</b></span>
+                <input type="range" id="rampA1" min="0.2" max="20" step="0.1" value="1.5" />
+              </label>
+              <label class="param-item">
+                <span>AMAX 主加速 (rps²) <b id="vRampAmax">4.0</b></span>
+                <input type="range" id="rampAmax" min="0.2" max="30" step="0.2" value="4.0" />
+              </label>
+              <label class="param-item">
+                <span>DMAX 主减速 (rps²) <b id="vRampDmax">4.0</b></span>
+                <input type="range" id="rampDmax" min="0.2" max="30" step="0.2" value="4.0" />
+              </label>
+              <label class="param-item">
+                <span>D1 柔和停靠 (rps²) <b id="vRampD1">1.5</b></span>
+                <input type="range" id="rampD1" min="0.2" max="20" step="0.1" value="1.5" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: AutoTune, StealthChop2, Current & Resonance Dampening -->
+        <div class="tab-panel" id="tab-tuning">
+          <!-- Multi-Size Physics-Based AutoTune (28 / 35 / 42 / 57 / 86 mm) -->
+          <div class="card">
+            <div class="card-head">
+              <span>多尺寸电机自整定 (AutoTune)</span>
+              <span class="val-badge" id="atSafetyTag">额定上限 3000mA</span>
+            </div>
+            <div class="size-selector" id="motorSizeGroup">
+              <button class="size-btn" data-size="28"><b>28</b><small>NEMA11</small></button>
+              <button class="size-btn" data-size="35"><b>35</b><small>NEMA14</small></button>
+              <button class="size-btn" data-size="42"><b>42</b><small>NEMA17</small></button>
+              <button class="size-btn active" data-size="57"><b>57</b><small>NEMA23</small></button>
+              <button class="size-btn" data-size="86"><b>86</b><small>NEMA34</small></button>
+            </div>
+            <div class="param-grid">
+              <label class="param-item full">
+                <span>电机细分型号模板</span>
+                <select id="selMotorDb"></select>
+              </label>
+              <label class="param-item">
+                <span>相电阻 R (Ω)</span>
+                <input type="number" id="atR" value="1.0" step="0.1" min="0.1" />
+              </label>
+              <label class="param-item">
+                <span>相电感 L (mH)</span>
+                <input type="number" id="atL" value="3.2" step="0.1" min="0.1" />
+              </label>
+              <label class="param-item">
+                <span>保持转矩 (N·m)</span>
+                <input type="number" id="atTorque" value="1.8" step="0.01" min="0.01" />
+              </label>
+              <label class="param-item">
+                <span>额定电流 (A)</span>
+                <input type="number" id="atRatedA" value="3.0" step="0.05" min="0.1" />
+              </label>
+              <label class="param-item">
+                <span>供电电压 V_M (V)</span>
+                <input type="number" id="atVolts" value="24" step="1" min="8" max="56" />
+              </label>
+              <label class="param-item">
+                <span>整定目标</span>
+                <select id="atGoal">
+                  <option value="auto" selected>自动平滑切换 (推荐)</option>
+                  <option value="silent">全速静音 (StealthChop2)</option>
+                  <option value="perf">纯 SpreadCycle (零切换顿挫)</option>
+                </select>
+              </label>
+            </div>
+            <label class="switch-item" style="margin-top:8px">
+              <span>同步应用该尺寸推荐惯量加减速曲线</span>
+              <input type="checkbox" id="chkAtSyncRamp" checked />
+              <span class="slider-sw"></span>
+            </label>
+            <div class="row-2" style="margin-top:8px">
+              <button class="btn btn-primary btn-sm" id="btnAutoTune">一键参数自整定</button>
+              <button class="btn btn-ghost btn-sm" id="btnAtFull" title="静止 AT#1 + 自动正反转1圈完成芯片硬件反电动势校准">动态实测校准 (±1圈)</button>
+            </div>
+            <div class="auto-readout" id="atResultBox" style="margin-top:8px">
+              <span>选择电机尺寸 (28/35/42/57/86) 后点击「一键参数自整定」</span>
+            </div>
+          </div>
+
+          <!-- Current Control -->
+          <div class="card">
+            <div class="card-head">
+              <span>电流控制（22 mΩ 自动 GS+CS）</span>
+              <button class="btn btn-primary btn-mini" id="btnApplyCurrent">应用电流</button>
+            </div>
+            <div class="param-grid">
+              <label class="param-item full">
+                <span>运行电流 IRUN (mA RMS) <b id="vRunMa">1200</b></span>
+                <input type="range" id="rngRunMa" min="100" max="5000" step="25" value="1200" />
+              </label>
+              <label class="param-item full">
+                <span>保持电流 IHOLD (mA RMS) <b id="vHoldMa">500</b></span>
+                <input type="range" id="rngHoldMa" min="0" max="3000" step="25" value="500" />
+              </label>
+              <label class="param-item full">
+                <span>平滑降流延时 IHOLDDELAY <b id="vHoldDelay">6</b></span>
+                <input type="range" id="rngHoldDelay" min="0" max="15" step="1" value="6" />
+              </label>
+            </div>
+          </div>
+
+          <!-- StealthChop2 -->
+          <div class="card">
+            <div class="card-head">
+              <span>StealthChop2™ 静音与自动调谐</span>
+              <button class="btn btn-ghost btn-mini" id="btnAt1">执行 AT#1 调谐</button>
+            </div>
+            <div class="toggle-row">
+              <label class="switch-item">
+                <span>启用 StealthChop2 静音</span>
+                <input type="checkbox" id="chkStealth" checked />
+                <span class="slider-sw"></span>
+              </label>
+            </div>
+            <div class="param-grid">
+              <label class="param-item full">
+                <span>切换 SpreadCycle 转速 (0=全速静音) <b id="vStealthRpm">120</b> RPM</span>
+                <input type="range" id="rngStealthRpm" min="0" max="500" step="5" value="120" />
+              </label>
+              <label class="param-item">
+                <span>PWM 载波频率</span>
+                <select id="selPwmFreq">
+                  <option value="0">23.4 kHz (2/1024)</option>
+                  <option value="1" selected>35.1 kHz (2/683 推荐)</option>
+                  <option value="2">46.9 kHz (2/512)</option>
+                  <option value="3">58.5 kHz (2/410)</option>
+                </select>
+              </label>
+              <label class="param-item">
+                <span>静止模式 (IHOLD=0)</span>
+                <select id="selFreewheel">
+                  <option value="0" selected>正常保持</option>
+                  <option value="1">自由滑行 (Freewheel)</option>
+                  <option value="2">低边短路制动</option>
+                  <option value="3">高边短路制动</option>
+                </select>
+              </label>
+            </div>
+            <div class="auto-readout">
+              <span>PWM_OFS_AUTO: <b id="valOfsAuto">--</b></span>
+              <span>PWM_GRAD_AUTO: <b id="valGradAuto">--</b></span>
+              <span>PWM_SUM: <b id="valPwmSum">--</b></span>
+            </div>
+            <button class="btn btn-primary btn-sm full-w" id="btnApplyStealth">写入 StealthChop2 配置</button>
+          </div>
+
+          <!-- Microstep Resolution (MRES) -->
+          <div class="card">
+            <div class="card-head">
+              <span>细分数设置 (CHOPCONF.MRES)</span>
+              <button class="btn btn-primary btn-mini" id="btnApplyMres">应用细分</button>
+            </div>
+            <div class="param-grid">
+              <label class="param-item">
+                <span>微步细分数</span>
+                <select id="selMres">
+                  <option value="256" selected>256 细分 (原生推荐)</option>
+                  <option value="128">128 细分</option>
+                  <option value="64">64 细分</option>
+                  <option value="32">32 细分</option>
+                  <option value="16">16 细分</option>
+                  <option value="8">8 细分</option>
+                  <option value="4">4 细分</option>
+                  <option value="2">2 细分 (半步)</option>
+                  <option value="1">1 细分 (全步)</option>
+                </select>
+              </label>
+              <label class="param-item" style="justify-content:center">
+                <label class="switch-item" style="margin-top:14px">
+                  <span>256 插值 (intpol)</span>
+                  <input type="checkbox" id="chkIntpol" checked />
+                  <span class="slider-sw"></span>
+                </label>
+              </label>
+            </div>
+          </div>
+
+          <!-- Low/Mid-Speed Resonance Dampening & Chopper -->
+          <div class="card">
+            <div class="card-head">
+              <span>中低速共振抑制 (TPFD) 与斩波器</span>
+              <button class="btn btn-primary btn-mini" id="btnApplyChopper">写入 CHOPCONF</button>
+            </div>
+            <label class="param-item full">
+              <span>TPFD 被动快衰减（抗中低速共振，实时生效） <b id="vTpfd">4</b></span>
+              <input type="range" id="rngTpfd" min="0" max="15" step="1" value="4" />
+            </label>
+            <div class="param-grid">
+              <label class="param-item">
+                <span>TOFF <b id="vToff">4</b></span>
+                <input type="range" id="rngToff" min="2" max="15" step="1" value="4" />
+              </label>
+              <label class="param-item">
+                <span>TBL 消隐 <b id="vTbl">2</b></span>
+                <input type="range" id="rngTbl" min="0" max="3" step="1" value="2" />
+              </label>
+              <label class="param-item">
+                <span>HSTRT <b id="vHstrt">4</b></span>
+                <input type="range" id="rngHstrt" min="0" max="7" step="1" value="4" />
+              </label>
+              <label class="param-item">
+                <span>HEND <b id="vHend">1</b></span>
+                <input type="range" id="rngHend" min="0" max="15" step="1" value="1" />
+              </label>
+              <label class="param-item">
+                <span>FILT_ISENSE 滤波 <b id="vFilt">1</b></span>
+                <input type="range" id="rngFilt" min="0" max="3" step="1" value="1" />
+              </label>
+              <label class="param-item">
+                <span>门极驱动强度 <b id="vDrvStr">2</b></span>
+                <input type="range" id="rngDrvStr" min="0" max="3" step="1" value="2" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2.5: Engineering Motion & Parameter Calculator -->
+        <div class="tab-panel" id="tab-calc">
+          <!-- Step 1: AutoTune Result Input -->
+          <div class="card">
+            <div class="card-head">
+              <span>① 自整定结果输入</span>
+              <button class="btn btn-ghost btn-mini" id="btnCalcPullAt" title="自动提取「静音整定」页与芯片当前的自整定结果">读取当前整定值</button>
+            </div>
+            <div class="param-grid">
+              <label class="param-item">
+                <span>OFS (PWM_OFS)</span>
+                <input type="number" id="calcOfs" value="34" min="1" max="255" step="1" />
+              </label>
+              <label class="param-item">
+                <span>GRAD (PWM_GRAD)</span>
+                <input type="number" id="calcGrad" value="5" min="1" max="255" step="1" />
+              </label>
+              <label class="param-item">
+                <span>静音上限 (RPM)</span>
+                <input type="number" id="calcMaxPwmRpm" value="2428" min="10" max="9999" step="10" />
+              </label>
+              <label class="param-item">
+                <span>HSTRT / HEND</span>
+                <div class="dual-inp">
+                  <input type="number" id="calcHstrt" value="7" min="0" max="7" step="1" title="HSTRT" />
+                  <input type="number" id="calcHend" value="9" min="0" max="15" step="1" title="HEND" />
+                </div>
+              </label>
+              <label class="param-item">
+                <span>额定电流 (A)</span>
+                <input type="number" id="calcRatedA" value="0.95" min="0.1" max="10.6" step="0.05" />
+              </label>
+              <label class="param-item">
+                <span>供电电压 V_M (V)</span>
+                <input type="number" id="calcVolts" value="24" min="8" max="56" step="1" />
+              </label>
+            </div>
+          </div>
+
+          <!-- Step 2: Target Motion & Acoustic/Load Constraints -->
+          <div class="card">
+            <div class="card-head">
+              <span>② 目标工况与约束条件</span>
+              <span class="val-badge" id="calcTimeBadge">预计 -- 秒</span>
+            </div>
+            <div class="param-grid">
+              <label class="param-item">
+                <span>目标运行圈数 (rev)</span>
+                <input type="number" id="calcRevs" value="50" min="0.1" max="50000" step="1" />
+              </label>
+              <label class="param-item">
+                <span>目标最高转速 (RPM)</span>
+                <input type="number" id="calcRpm" value="500" min="5" max="1000" step="10" />
+              </label>
+              <label class="param-item full">
+                <span>4. 核心运行模式</span>
+                <select id="calcMode">
+                  <option value="silent" selected>全程静音 (Full StealthChop2 · TPWMTHRS=0)</option>
+                  <option value="torque">全程高转矩 (Full SpreadCycle · 零切换顿挫)</option>
+                  <option value="hybrid">智能双模切换 (低速静音 + 高速高转矩)</option>
+                </select>
+              </label>
+              <label class="param-item">
+                <span>补充：机械负载率</span>
+                <select id="calcLoad">
+                  <option value="light">轻载 / 空载 (&lt;30%)</option>
+                  <option value="medium" selected>标准中载 (~50%)</option>
+                  <option value="heavy">重载 / 大惯量 (&gt;75%)</option>
+                </select>
+              </label>
+              <label class="param-item">
+                <span>补充：启停柔顺度</span>
+                <select id="calcStyle">
+                  <option value="liquid">移液防晃 (极柔启停)</option>
+                  <option value="balanced" selected>工业均衡 (推荐)</option>
+                  <option value="fast">高节拍 (快速到位)</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <!-- Step 3: Simulated Motion Curve & Diagnostics -->
+          <div class="card">
+            <div class="card-head">
+              <span>③ 仿真运动曲线与可行性诊断</span>
+              <span class="pill ok" id="calcStatusPill">可行</span>
+            </div>
+            <canvas id="calcSimCanvas" class="calc-sim-canvas"></canvas>
+            <div id="calcDiagBox" class="calc-diag-box"></div>
+          </div>
+
+          <!-- Step 4: Recommended Optimal Parameters & Engineer Confirm -->
+          <div class="card">
+            <div class="card-head">
+              <span>④ 推荐最优参数清单</span>
+              <span class="mini-label">确认后填入</span>
+            </div>
+            <div id="calcRecTable" class="calc-rec-grid"></div>
+            <div class="row-2" style="margin-top:9px">
+              <button class="btn btn-ghost btn-sm" id="btnCalcFillUi">确认并填入面板</button>
+              <button class="btn btn-primary btn-sm" id="btnCalcApplyHw">填入并下发芯片</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: StallGuard2, CoolStep, Raw Regs & Terminal -->
+        <div class="tab-panel" id="tab-guard">
+          <!-- StallGuard2 -->
+          <div class="card">
+            <div class="card-head">
+              <span>StallGuard2™ 无感堵转检测</span>
+              <button class="btn btn-primary btn-mini" id="btnApplySg">应用 SG2</button>
+            </div>
+            <div class="toggle-row">
+              <label class="switch-item">
+                <span>堵转自动停机 (sg_stop)</span>
+                <input type="checkbox" id="chkSgStop" />
+                <span class="slider-sw"></span>
+              </label>
+              <label class="switch-item">
+                <span>4 步平滑滤波 (sfilt)</span>
+                <input type="checkbox" id="chkSgFilt" checked />
+                <span class="slider-sw"></span>
+              </label>
+            </div>
+            <div class="param-grid">
+              <label class="param-item">
+                <span>SGT 灵敏度 <b id="vSgt">4</b></span>
+                <input type="range" id="rngSgt" min="-64" max="63" step="1" value="4" />
+              </label>
+              <label class="param-item">
+                <span>最低生效转速 <b id="vSgRpm">30</b> RPM</span>
+                <input type="range" id="rngSgRpm" min="5" max="200" step="5" value="30" />
+              </label>
+            </div>
+          </div>
+
+          <!-- CoolStep -->
+          <div class="card">
+            <div class="card-head">
+              <span>CoolStep™ 负载自适应节能</span>
+              <button class="btn btn-primary btn-mini" id="btnApplyCool">应用 CoolStep</button>
+            </div>
+            <div class="param-grid">
+              <label class="param-item">
+                <span>SEMIN (0=关闭) <b id="vSemin">0</b></span>
+                <input type="range" id="rngSemin" min="0" max="15" step="1" value="0" />
+              </label>
+              <label class="param-item">
+                <span>SEMAX 滞回 <b id="vSemax">2</b></span>
+                <input type="range" id="rngSemax" min="0" max="15" step="1" value="2" />
+              </label>
+              <label class="param-item full">
+                <span>CoolStep 最低转速 <b id="vCoolRpm">30</b> RPM</span>
+                <input type="range" id="rngCoolRpm" min="5" max="200" step="5" value="30" />
+              </label>
+            </div>
+          </div>
+
+          <!-- Raw Register Access -->
+          <div class="card">
+            <div class="card-head"><span>原始 SPI 寄存器读写</span></div>
+            <div class="reg-row">
+              <input type="text" id="inpRegAddr" value="0x6F" placeholder="地址 0x6F" />
+              <input type="text" id="inpRegVal" value="0x00000000" placeholder="写入值" />
+              <button class="btn btn-ghost btn-mini" id="btnRegRead">读</button>
+              <button class="btn btn-primary btn-mini" id="btnRegWrite">写</button>
+            </div>
+          </div>
+
+          <!-- Live Serial Terminal -->
+          <div class="card terminal-card">
+            <div class="card-head">
+              <span>串口终端</span>
+              <button class="btn btn-mini" id="btnClearLog">清空</button>
+            </div>
+            <pre id="serialLog" class="serial-log"></pre>
+            <div class="cmd-row">
+              <input type="text" id="inpCmd" placeholder="输入固件命令，如 status / help / vel 60" />
+              <button class="btn btn-primary btn-mini" id="btnSendCmd">发送</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
